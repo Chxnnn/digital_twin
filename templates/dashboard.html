@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <title>FarmSight Dashboard</title>
+    <link rel="stylesheet" type="text/css" href="/static/style.css"/>
+    <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.150.1/build/three.min.js"></script>
+    <style>
+    body { background: #f0f9f8; font-family: 'Segoe UI', Arial, sans-serif; }
+    .dashboard-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        grid-gap: 24px;
+        max-width: 900px;
+        margin: 50px auto;
+    }
+    .card { background: #fff; border-radius: 14px; box-shadow: 0 2px 12px #0002; padding: 22px; min-height: 180px;}
+    h2, h3 { color: #215a63; text-align: center; }
+    #digitaltwin3d { width:300px; height:400px; margin: 0 auto;}
+    #ndvi-map { width:320px; height:200px; margin:0 auto;}
+    button {
+        padding:10px 18px;
+        border-radius:8px;
+        background:#37cc8d;
+        color:white;
+        border:none;
+        cursor:pointer;
+    }
+    </style>
+</head>
+<body>
+    <h2>FarmSight Dashboard</h2>
+    <div class="dashboard-grid">
+        <div class="card">
+            <h3>Real-Time Data</h3>
+            <ul>
+                <li>Weather: Rain</li>
+                <li>Temperature: {{weather.temperature}} °C</li>
+                <li>Soil Moisture: {{weather.soil_moisture}} %</li>
+            </ul>
+        </div>
+        <div class="card">
+            <h3>Forecast</h3>
+            <ul>
+            {% for f in forecast %}
+                <li>Day {{ loop.index }}: Soil Moisture Pred: {{ f.yhat | round(1) }}%</li>
+            {% endfor %}
+            </ul>
+        </div>
+        <div class="card">
+            <h3>Soil Moisture Map (NDVI)</h3>
+            <div id="ndvi-map"></div>
+        </div>
+        <div class="card">
+            <h3>Crop Health & Irrigation</h3>
+            <div id="digitaltwin3d"></div>
+            <ul>
+                <li>State: {{crop.stage}}</li>
+                <li>Height: {{crop.height|round(2)}} cm</li>
+                <li>Health: {{crop.health|round(0)}} %</li>
+                <li><strong>Weather Summary:</strong> {{ weather_recommendation }}</li>
+
+            </ul>
+            <button onclick="sendControl('irrigate')">Irrigate</button>
+            <button onclick="sendControl('fertilize')">Fertilize</button>
+        </div>
+        <div class="card" style="grid-column: span 2;">
+            <h3>Recommendations</h3>
+            <ul>
+            {% for rec in recommendations %}
+                <li>{{ rec }}</li>
+            {% endfor %}
+            </ul>
+        </div>
+    </div>
+    <!-- NDVI Heatmap with Plotly -->
+    <script>
+    let ndvi_grid = {{ ndvi_json | safe }};
+    var data = [{
+      z: ndvi_grid,
+      type: 'heatmap',
+      colorscale: 'Viridis',
+      zmin: 0,
+      zmax: 1
+    }];
+    Plotly.newPlot('ndvi-map', data, {margin:{l:0,r:0,t:0,b:0}});
+    </script>
+    <!-- Digital twin 3D wheat plant -->
+    <script>
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(70, 300 / 400, 0.1, 1000);
+        camera.position.z = 5;
+
+        const renderer = new THREE.WebGLRenderer({antialias:true, alpha:true});
+        renderer.setSize(300, 400);
+        document.getElementById('digitaltwin3d').appendChild(renderer.domElement);
+
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 1);
+        directionalLight.position.set(5, 10, 7);
+        scene.add(directionalLight);
+
+        // Crop digital twin state
+        const heightScale = Math.min({{ crop.height / 20 | round(2) }}, 2);
+        const healthScale = Math.min({{ crop.health / 100 | round(2) }}, 1);
+
+        // Soil base
+        const soilGeometry = new THREE.BoxGeometry(3, 0.15, 3);
+        const soilMaterial = new THREE.MeshLambertMaterial({ color: 0x8b5a2b });
+        const soil = new THREE.Mesh(soilGeometry, soilMaterial);
+        soil.position.y = 0;
+        scene.add(soil);
+
+        // Stem
+        const stemGeometry = new THREE.CylinderGeometry(0.1, 0.2, 2 * heightScale, 16);
+        const stemMaterial = new THREE.MeshLambertMaterial({color: new THREE.Color(0, healthScale, 0)});
+        const stem = new THREE.Mesh(stemGeometry, stemMaterial);
+        stem.position.y = heightScale;
+        scene.add(stem);
+
+        // Wheat leaves
+        function createWheatLeaf(x, y, z, rotation, side) {
+            const shape = new THREE.Shape();
+            shape.moveTo(0, 0);
+            shape.bezierCurveTo(0.1, 0.5, 0.5, 1.2, 0, 2);
+            shape.bezierCurveTo(-0.5, 1.2, -0.1, 0.5, 0, 0);
+            const extrudeSettings = { depth: 0.05, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.01, bevelSegments: 3 };
+            const geometry = new THREE.ExtrudeGeometry(shape, extrudeSettings);
+            const material = new THREE.MeshLambertMaterial({ color: 0x7cfc00, side: THREE.DoubleSide });
+            const leaf = new THREE.Mesh(geometry, material);
+            leaf.position.set(x + side * 0.05, y, z);
+            leaf.rotation.z = rotation;
+            leaf.rotation.x = side * 0.3;
+            return leaf;
+        }
+        const numberOfLeaves = Math.floor(heightScale * 6);
+        for (let i = 0; i < numberOfLeaves; i++) {
+            let yPos = 0.3 + i * 0.3;
+            let side = i % 2 === 0 ? 1 : -1;
+            let rotation = side * 0.6;
+            const leaf = createWheatLeaf(0, yPos, 0, rotation, side);
+            scene.add(leaf);
+        }
+        function animate() {
+            requestAnimationFrame(animate);
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        function sendControl(action) {
+            fetch('/control', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({action: action})
+            }).then(response => response.json()).then(data => {location.reload();});
+        }
+    </script>
+</body>
+</html>
